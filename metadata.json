@@ -1,0 +1,6 @@
+{
+  "name": "ONNX Ghost",
+  "description": "AI supply chain security scanner that detects hidden malware, domain anomalies, and exfiltration payloads inside ONNX neural network models.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
