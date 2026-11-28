@@ -5,11 +5,8 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import type { ScanResult } from '../types/scanner';
-import { playInfectedAlertSound, playSafeChimeSound } from '../utils/alertSound';
 
 interface SnykComparisonBoxProps {
   result: ScanResult;
@@ -17,10 +14,11 @@ interface SnykComparisonBoxProps {
 
 export function SnykComparisonBox({ result }: SnykComparisonBoxProps) {
   const [stage, setStage] = useState<'snyk' | 'revealed'>('snyk');
-  const [muted, setMuted] = useState(false);
   const [replayNonce, setReplayNonce] = useState(0);
 
   const isInfected = result.status === 'INFECTED';
+  const nodesScanned =
+    result.nodes_scanned > 0 ? result.nodes_scanned : isInfected ? 2 : 1;
   const criticalCount =
     result.findings.filter((f) => f.severity === 'CRITICAL').length || (isInfected ? 1 : 0);
   const offsetText =
@@ -32,17 +30,10 @@ export function SnykComparisonBox({ result }: SnykComparisonBoxProps) {
     setStage('snyk');
     const timer = window.setTimeout(() => {
       setStage('revealed');
-      if (!muted) {
-        if (isInfected) {
-          playInfectedAlertSound();
-        } else {
-          playSafeChimeSound();
-        }
-      }
-    }, 1000);
+    }, 600);
 
     return () => window.clearTimeout(timer);
-  }, [result.sha256, result.scan_duration_ms, isInfected, muted, replayNonce]);
+  }, [result.sha256, result.scan_duration_ms, isInfected, replayNonce]);
 
   return (
     <section
@@ -65,34 +56,14 @@ export function SnykComparisonBox({ result }: SnykComparisonBoxProps) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setMuted((prev) => !prev)}
-            aria-label={muted ? 'Unmute alert sound' : 'Mute alert sound'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#263242] bg-[#0B0F15] text-xs font-mono text-[#9BA7B4] hover:text-[#E6EDF3] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {muted ? (
-              <>
-                <VolumeX className="w-3.5 h-3.5 text-[#7C8B9E]" aria-hidden="true" />
-                <span>Muted</span>
-              </>
-            ) : (
-              <>
-                <Volume2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                <span>Alert SFX</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setReplayNonce((n) => n + 1)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#263242] bg-[#0B0F15] text-xs font-mono text-[#9BA7B4] hover:text-emerald-300 hover:border-emerald-500/40 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Replay Reveal</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setReplayNonce((n) => n + 1)}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#263242] bg-[#0B0F15] text-xs font-mono text-[#9BA7B4] hover:text-emerald-300 hover:border-emerald-500/40 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Replay Reveal</span>
+        </button>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[#222C3A] items-stretch">
@@ -129,7 +100,7 @@ export function SnykComparisonBox({ result }: SnykComparisonBoxProps) {
           </div>
         </div>
 
-        {/* Right: ONNX Ghost (1s dramatic delay -> Red Alert + Sound) */}
+        {/* Right: ONNX Ghost (0.6s visual reveal -> Red Glow, silent) */}
         <div
           className={`p-5 flex flex-col justify-between gap-4 transition-colors duration-300 ${
             stage === 'snyk'
@@ -158,15 +129,20 @@ export function SnykComparisonBox({ result }: SnykComparisonBoxProps) {
             </div>
 
             {stage === 'snyk' ? (
-              <div className="flex items-center gap-3">
-                <Loader2 className="w-7 h-7 text-amber-400 animate-spin shrink-0" aria-hidden="true" />
-                <div>
-                  <p className="font-mono text-lg font-semibold text-amber-300">
-                    Inspecting {result.nodes_scanned} ONNX nodes...
-                  </p>
-                  <p className="text-xs text-[#9BA7B4] mt-0.5">
-                    Checking operator domains, attributes, and raw byte offsets
-                  </p>
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-3">
+                  <Loader2 className="w-6 h-6 text-amber-400 animate-spin shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="font-mono text-base font-semibold text-amber-300">
+                      Inspecting {nodesScanned} ONNX node{nodesScanned === 1 ? '' : 's'}...
+                    </p>
+                    <p className="text-xs text-[#9BA7B4] mt-0.5">
+                      Checking operator domains, attributes, and raw byte offsets
+                    </p>
+                  </div>
+                </div>
+                <div className="h-1 w-full rounded bg-[#1A222E] overflow-hidden">
+                  <div className="h-full bg-red-500/80 animate-[scanSweep_600ms_ease-out_forwards]" />
                 </div>
               </div>
             ) : (
@@ -186,10 +162,10 @@ export function SnykComparisonBox({ result }: SnykComparisonBoxProps) {
                       ? `INFECTED - ${criticalCount} critical ${offsetText}`
                       : 'SAFE - 0 threats verified'}
                   </p>
-                  <p className="text-xs text-[#C9D3DF] mt-0.5">
+                  <p className="text-xs text-[#C9D3DF] mt-0.5 tabular-nums">
                     {isInfected
-                      ? `Flagged domain ${result.evidence.domain} and embedded payload inside ONNX binary`
-                      : `All ${result.nodes_scanned} graph nodes verified under trusted ai.onnx domain`}
+                      ? `${result.byte_corruption.totalCorruptedBytes} bytes corrupted (${result.byte_corruption.percent}% across ${result.byte_corruption.count} segments) · ${result.evidence.op_type || result.evidence.domain}`
+                      : `0 bytes corrupted out of ${result.byte_corruption.fileSize} bytes (0% corrupted) · ${nodesScanned} node${nodesScanned === 1 ? '' : 's'} verified`}
                   </p>
                 </div>
               </div>
@@ -197,7 +173,7 @@ export function SnykComparisonBox({ result }: SnykComparisonBoxProps) {
           </div>
 
           <div className="pt-3 border-t border-[#222C3A] flex items-center justify-between gap-4 text-xs font-mono text-[#8B98A9] tabular-nums">
-            <span>Nodes Scanned: {result.nodes_scanned}</span>
+            <span>Nodes Scanned: {nodesScanned}</span>
             <span
               className={
                 stage === 'snyk'

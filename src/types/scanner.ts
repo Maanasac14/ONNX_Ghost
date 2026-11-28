@@ -8,6 +8,27 @@ export interface HexDumpLine {
   highlightEnd?: number;
 }
 
+export interface MitreAttackTechnique {
+  id: string;
+  name: string;
+  tactic: string;
+  url: string;
+}
+
+export interface CorruptedSegment {
+  text: string;
+  offset: number;
+  length: number;
+}
+
+export interface ByteCorruptionStats {
+  totalCorruptedBytes: number;
+  fileSize: number;
+  percent: string;
+  count: number;
+  matches: CorruptedSegment[];
+}
+
 export interface ScanEvidence {
   byte_offset: number | null;
   raw_string: string | null;
@@ -29,6 +50,7 @@ export interface NodeSummary {
   name: string;
   op_type: string;
   domain: string;
+  doc_string?: string;
   suspicious: boolean;
   reason?: string;
 }
@@ -62,6 +84,8 @@ export interface ScanResult {
   snyk_result: 'SAFE';
   snyk_detail: string;
   evidence: ScanEvidence;
+  byte_corruption: ByteCorruptionStats;
+  mitre_attacks: MitreAttackTechnique[];
   findings: ScanFinding[];
   nodes: NodeSummary[];
   metadata_props: MetadataEntry[];

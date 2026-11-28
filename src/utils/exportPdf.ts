@@ -2,30 +2,6 @@ import { jsPDF } from 'jspdf';
 import type { ScanResult } from '../types/scanner';
 import { formatBytes, formatHexAddress } from './format';
 
-const MITRE_REFERENCES = [
-  {
-    id: 'AML.T0051',
-    name: 'Embedded Payload & Runtime Hook Execution',
-    url: 'https://atlas.mitre.org/techniques/AML.T0051',
-    summary:
-      'Command execution payloads (child_process.exec, curl, eval) hidden in ONNX node attributes or metadata_props.',
-  },
-  {
-    id: 'AML.T0010',
-    name: 'ML Supply Chain Compromise (Model Files)',
-    url: 'https://atlas.mitre.org/techniques/AML.T0010',
-    summary:
-      'Trojanized pretrained models (e.g., face-api.js) distributed with clean manifests that bypass Snyk SCA.',
-  },
-  {
-    id: 'AML.T0018',
-    name: 'Backdoor ML Model (Custom Operator Node)',
-    url: 'https://atlas.mitre.org/techniques/AML.T0018',
-    summary:
-      'Non-standard operator nodes (e.g., PyFuncExec in domain com.evil) appended to legitimate inference graphs.',
-  },
-];
-
 export function exportForensicPdfReport(result: ScanResult): void {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -37,6 +13,7 @@ export function exportForensicPdfReport(result: ScanResult): void {
   const isInfected = result.status === 'INFECTED';
   const offsetLabel =
     result.evidence.byte_offset !== null ? String(result.evidence.byte_offset) : 'N/A';
+  const corruption = result.byte_corruption;
 
   const ensureSpace = (needed: number) => {
     if (y + needed > pageHeight - 54) {
@@ -74,37 +51,44 @@ export function exportForensicPdfReport(result: ScanResult): void {
     doc.setDrawColor(5, 150, 105);
   }
   doc.setLineWidth(1.2);
-  doc.roundedRect(margin, y, contentWidth, 56, 4, 4, 'FD');
+  doc.roundedRect(margin, y, contentWidth, 64, 4, 4, 'FD');
 
   doc.setFont('courier', 'bold');
-  doc.setFontSize(13);
+  doc.setFontSize(12.5);
   doc.setTextColor(isInfected ? 185 : 4, isInfected ? 28 : 120, isInfected ? 28 : 87);
   doc.text(
     isInfected
       ? `VERDICT: Scanned: INFECTED - byte ${offsetLabel}`
-      : 'VERDICT: Scanned: SAFE - 0 malicious nodes, domain ai.onnx verified',
+      : 'VERDICT: Scanned: SAFE - CLEAN (0 bytes corrupted)',
     margin + 14,
-    y + 23
+    y + 22
   );
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setTextColor(55, 65, 81);
+  doc.text(
+    isInfected
+      ? `Corrupted Data: ${corruption.totalCorruptedBytes} bytes out of ${corruption.fileSize} bytes (${corruption.percent}% corrupted · ${corruption.count} segments)`
+      : `CLEAN - 0 bytes corrupted out of ${corruption.fileSize} bytes (0% corrupted)`,
+    margin + 14,
+    y + 39
+  );
   doc.text(
     `Snyk SCA Verdict: SAFE (0 vuln)  |  ONNX Ghost Verdict: ${
       isInfected ? `INFECTED (1 critical at byte ${offsetLabel})` : 'SAFE (0 threats)'
     }`,
     margin + 14,
-    y + 42
+    y + 54
   );
 
-  y += 74;
+  y += 82;
 
   // Artifact Metadata Section
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('1. Scanned Artifact Metadata', margin, y);
+  doc.text('1. Scanned Artifact Metadata & Byte Corruption Summary', margin, y);
   y += 16;
 
   doc.setFont('courier', 'normal');
@@ -115,6 +99,7 @@ export function exportForensicPdfReport(result: ScanResult): void {
     `File Size      : ${formatBytes(result.file_size)} (${result.file_size.toLocaleString()} bytes)`,
     `SHA-256        : ${result.sha256}`,
     `Nodes Scanned  : ${result.nodes_scanned} (Malicious: ${result.malicious_nodes})`,
+    `Corrupted Data : ${corruption.totalCorruptedBytes} bytes / ${corruption.fileSize} bytes (${corruption.percent}% corrupted, ${corruption.count} segments)`,
     `Graph / IR     : ${result.graph_name || 'N/A'} | IR v${result.ir_version ?? 'N/A'} | Producer: ${result.producer_name || 'onnx'}`,
   ];
   for (const row of metaRows) {
@@ -128,16 +113,16 @@ export function exportForensicPdfReport(result: ScanResult): void {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('2. Forensic Evidence Proofs (4 Verified Indicators)', margin, y);
+  doc.text('2. Forensic Evidence Proofs', margin, y);
   y += 16;
 
   const proofs = [
     {
-      title: 'Proof 01 — Byte Offset & Binary Address',
+      title: 'Proof 01 — Byte Offset & Corruption Metrics',
       body:
         result.evidence.byte_offset !== null
-          ? `Byte Offset: ${result.evidence.byte_offset} (${formatHexAddress(result.evidence.byte_offset)}) · Location: ${result.evidence.location || 'ONNX binary stream'}`
-          : 'No malicious byte offset detected.',
+          ? `Payload at byte: ${result.evidence.byte_offset} (${formatHexAddress(result.evidence.byte_offset)}) · Total Corrupted Data: ${corruption.totalCorruptedBytes} bytes out of ${corruption.fileSize} bytes (${corruption.percent}% corrupted across ${corruption.count} segments)`
+          : `CLEAN - 0 bytes corrupted out of ${corruption.fileSize} bytes (0% corrupted).`,
     },
     {
       title: 'Proof 02 — Raw Malicious String',
@@ -146,15 +131,15 @@ export function exportForensicPdfReport(result: ScanResult): void {
         : 'No malicious execution or exfiltration strings detected.',
     },
     {
-      title: 'Proof 03 — Domain Anomaly & Operator Inspection',
+      title: 'Proof 03 — Domain & Operator Inspection',
       body: `Observed Domain: ${result.evidence.domain} vs Expected: ${result.evidence.expected_domain} · Node: ${result.evidence.node_name || 'N/A'} · Op Type: ${result.evidence.op_type || 'Standard ai.onnx'}`,
     },
     {
-      title: `Proof 04 — Gemini AI Security Explanation (${result.evidence.mitre_atlas_id})`,
+      title: `Proof 04 — Security Explanation (${result.evidence.mitre_atlas_id})`,
       body:
         result.evidence.gemini_explanation ||
         result.evidence.gemini_error ||
-        'No threats detected; AI threat explanation not required.',
+        'No threats detected; model passed all binary integrity checks.',
     },
   ];
 
@@ -181,35 +166,62 @@ export function exportForensicPdfReport(result: ScanResult): void {
     y += boxHeight + 10;
   }
 
-  // MITRE ATLAS References
-  ensureSpace(135);
+  // Conditional MITRE ATT&CK & ATLAS Section (ONLY listed when corrupted)
+  ensureSpace(90);
   y += 6;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('3. MITRE ATLAS Compliance & Threat References', margin, y);
+  doc.text('3. MITRE ATT&CK Detection', margin, y);
   y += 16;
 
-  for (const ref of MITRE_REFERENCES) {
-    const descLines = doc.splitTextToSize(`${ref.name}: ${ref.summary}`, contentWidth - 16);
-    ensureSpace(26 + descLines.length * 12);
+  if (isInfected && result.mitre_attacks.length > 0) {
+    for (const attack of result.mitre_attacks) {
+      const descLines = doc.splitTextToSize(
+        `${attack.name} (Tactic: ${attack.tactic})`,
+        contentWidth - 16
+      );
+      ensureSpace(26 + descLines.length * 12);
 
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(185, 28, 28);
+      doc.text(attack.id, margin + 8, y);
+
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(5, 150, 105);
+      doc.textWithLink(attack.url, margin + 88, y, { url: attack.url });
+
+      y += 13;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.8);
+      doc.setTextColor(55, 65, 81);
+      doc.text(descLines, margin + 8, y);
+      y += descLines.length * 11.5 + 8;
+    }
+
+    ensureSpace(32);
     doc.setFont('courier', 'bold');
-    doc.setFontSize(9.5);
+    doc.setFontSize(9);
     doc.setTextColor(185, 28, 28);
-    doc.text(ref.id, margin + 8, y);
-
+    doc.text('AML.T0051', margin + 8, y);
     doc.setFont('courier', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(5, 150, 105);
-    doc.textWithLink(ref.url, margin + 78, y, { url: ref.url });
-
-    y += 13;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.8);
-    doc.setTextColor(55, 65, 81);
-    doc.text(descLines, margin + 8, y);
-    y += descLines.length * 11.5 + 8;
+    doc.textWithLink(
+      'https://atlas.mitre.org/techniques/AML.T0051',
+      margin + 88,
+      y,
+      { url: 'https://atlas.mitre.org/techniques/AML.T0051' }
+    );
+    y += 14;
+  } else {
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(4, 120, 87);
+    doc.text('MITRE ATT&CK: N/A - Clean File (0 techniques detected)', margin + 8, y);
+    y += 18;
   }
 
   // Footer on every page

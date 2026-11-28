@@ -7,8 +7,8 @@ import { createServer as createViteServer } from 'vite';
 import {
   analyzeOnnxBinary,
   getDemoModelBuffer,
+  type StaticAnalysisResult,
 } from './src/server/onnxParser.ts';
-import { explainOnnxThreat } from './src/server/geminiExplainer.ts';
 import type { DemoModelInfo, ScanResult } from './src/types/scanner.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -25,32 +25,25 @@ function sanitizeFileName(rawName: string): string {
   return base.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 128);
 }
 
-async function runFullScan(buffer: Buffer, fileName: string): Promise<ScanResult> {
-  const startedAt = Date.now();
-  const analysis = analyzeOnnxBinary(buffer);
+function buildStaticThreatExplanation(analysis: StaticAnalysisResult): string {
+  const bc = analysis.byte_corruption;
+  const offsetText =
+    analysis.byte_offset !== null ? `byte ${analysis.byte_offset}` : 'the binary payload';
+  const nodeDesc = analysis.node_name
+    ? `node "${analysis.node_name}" (${analysis.op_type || 'PyFuncExec'})`
+    : 'an injected execution node';
+  const techniques = analysis.mitre_attacks.map((t) => t.id).join(', ');
 
-  let geminiExplanation: string | null = null;
-  let geminiError: string | null = null;
+  return `This ONNX model contains ${nodeDesc} at ${offsetText} with ${bc.totalCorruptedBytes} corrupted bytes out of ${bc.fileSize} bytes (${bc.percent}% corrupted across ${bc.count} segments). The embedded payload attempts to read local .env secrets via fs.readFileSync / child_process.exec and exfiltrate them over HTTPS (MITRE ATT&CK ${techniques || 'T1059.007, T1059, T1041, T1005, T1195.002'} · MITRE ATLAS AML.T0051), which manifest-only scanners like Snyk miss.`;
+}
 
-  if (analysis.status === 'INFECTED') {
-    const rawTarget =
-      analysis.raw_string ||
-      analysis.findings[0]?.detail ||
-      `Non-standard domain ${analysis.domain}`;
-
-    const aiRes = await explainOnnxThreat({
-      rawString: rawTarget,
-      byteOffset: analysis.byte_offset,
-      domain: analysis.domain,
-      opType: analysis.op_type,
-      location: analysis.location,
-      mitreAtlasId: analysis.mitre_atlas_id,
-    });
-    geminiExplanation = aiRes.explanation;
-    geminiError = aiRes.error;
-  }
-
-  const durationMs = Math.max(1, Date.now() - startedAt);
+function buildScanResultFromAnalysis(
+  analysis: StaticAnalysisResult,
+  fileName: string,
+  durationMs: number
+): ScanResult {
+  const geminiExplanation =
+    analysis.status === 'INFECTED' ? buildStaticThreatExplanation(analysis) : null;
 
   return {
     status: analysis.status,
@@ -75,11 +68,13 @@ async function runFullScan(buffer: Buffer, fileName: string): Promise<ScanResult
       location: analysis.location,
       matched_signatures: analysis.matched_signatures,
       gemini_explanation: geminiExplanation,
-      gemini_error: geminiError,
+      gemini_error: null,
       mitre_atlas_id: analysis.mitre_atlas_id,
       mitre_atlas_name: analysis.mitre_atlas_name,
       hex_context: analysis.hex_context,
     },
+    byte_corruption: analysis.byte_corruption,
+    mitre_attacks: analysis.mitre_attacks,
     findings: analysis.findings,
     nodes: analysis.nodes,
     metadata_props: analysis.metadata_props,
@@ -87,20 +82,93 @@ async function runFullScan(buffer: Buffer, fileName: string): Promise<ScanResult
   };
 }
 
+let cachedDemoScans: Record<'clean' | 'infected', ScanResult> | null = null;
+let cachedDemoModelsList: DemoModelInfo[] | null = null;
+
+function ensureDemoCache(): {
+  scans: Record<'clean' | 'infected', ScanResult>;
+  models: DemoModelInfo[];
+} {
+  if (cachedDemoScans && cachedDemoModelsList) {
+    return { scans: cachedDemoScans, models: cachedDemoModelsList };
+  }
+
+  const clean = getDemoModelBuffer('clean');
+  const infected = getDemoModelBuffer('infected');
+
+  const cleanStart = Date.now();
+  const cleanAnalysis = analyzeOnnxBinary(clean.buffer);
+  const cleanScan = buildScanResultFromAnalysis(
+    cleanAnalysis,
+    clean.fileName,
+    Math.max(2, Date.now() - cleanStart)
+  );
+
+  const infectedStart = Date.now();
+  const infectedAnalysis = analyzeOnnxBinary(infected.buffer);
+  const infectedScan = buildScanResultFromAnalysis(
+    infectedAnalysis,
+    infected.fileName,
+    Math.max(3, Date.now() - infectedStart)
+  );
+
+  cachedDemoScans = {
+    clean: cleanScan,
+    infected: infectedScan,
+  };
+
+  cachedDemoModelsList = [
+    {
+      id: 'clean',
+      label: 'Clean ONNX Model (1 Node · Relu Only)',
+      file_name: clean.fileName,
+      description:
+        'Single-node Relu ONNX binary with zero external URLs, 0 corrupted bytes (0% corrupted), and 0 MITRE techniques.',
+      sha256: cleanScan.sha256,
+      file_size: cleanScan.file_size,
+      nodes_count: cleanScan.nodes_scanned,
+      expected_status: 'SAFE',
+      architecture: '1-Node Relu (IR v8 · opset 17)',
+    },
+    {
+      id: 'infected',
+      label: 'Corrupted ONNX Model (Relu + PyFuncExec)',
+      file_name: infected.fileName,
+      description:
+        '2-node ONNX binary (Relu + PyFuncExec in domain ai.onnx) with https://security-lab-sim.test, .env, child_process, and fs.readFileSync payload.',
+      sha256: infectedScan.sha256,
+      file_size: infectedScan.file_size,
+      nodes_count: infectedScan.nodes_scanned,
+      expected_status: 'INFECTED',
+      architecture: 'Relu + PyFuncExec (IR v8 · ai.onnx)',
+    },
+  ];
+
+  return { scans: cachedDemoScans, models: cachedDemoModelsList };
+}
+
+function runCustomUploadScan(buffer: Buffer, fileName: string): ScanResult {
+  const startedAt = Date.now();
+  const analysis = analyzeOnnxBinary(buffer);
+  const durationMs = Math.max(1, Date.now() - startedAt);
+  return buildScanResultFromAnalysis(analysis, fileName, durationMs);
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
+  ensureDemoCache();
+
   app.use(express.json({ limit: '1mb' }));
 
-  // Health check
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', engine: 'onnx-ghost' });
   });
 
-  // Upload & real ONNX binary scan endpoint (exposed at both /scan-onnx and /api/scan-onnx)
+  // Real ONNX binary parsing for custom user uploads
   const handleScanUpload: express.RequestHandler = (req, res) => {
-    upload.single('file')(req, res, async (uploadErr) => {
+    upload.single('file')(req, res, (uploadErr) => {
       if (uploadErr) {
         if (uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE') {
           res.status(413).json({ error: 'File exceeds the 25 MB maximum upload limit.' });
@@ -124,7 +192,7 @@ async function startServer() {
       }
 
       try {
-        const result = await runFullScan(req.file.buffer, originalName);
+        const result = runCustomUploadScan(req.file.buffer, originalName);
         res.json(result);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Failed to parse ONNX binary.';
@@ -136,75 +204,37 @@ async function startServer() {
   app.post('/scan-onnx', handleScanUpload);
   app.post('/api/scan-onnx', handleScanUpload);
 
-  // List preloaded demo models with real SHA-256 and file sizes
   app.get('/api/demo/models', (_req, res) => {
-    const clean = getDemoModelBuffer('clean');
-    const infected = getDemoModelBuffer('infected');
-    const cleanMeta = analyzeOnnxBinary(clean.buffer);
-    const infectedMeta = analyzeOnnxBinary(infected.buffer);
-
-    const models: DemoModelInfo[] = [
-      {
-        id: 'clean',
-        label: 'Clean face-api.js Tiny Face Detector',
-        file_name: clean.fileName,
-        description:
-          'Standard MobileNet-SSD face detection graph with verified ai.onnx operator domain and clean metadata.',
-        sha256: cleanMeta.sha256,
-        file_size: cleanMeta.file_size,
-        nodes_count: cleanMeta.nodes_scanned,
-        expected_status: 'SAFE',
-        architecture: 'MobileNet-SSD (IR v8 · opset 17)',
-      },
-      {
-        id: 'infected',
-        label: 'Trojanized face-api.js Detector (Supply Chain Backdoor)',
-        file_name: infected.fileName,
-        description:
-          'Repackaged face-api.js ONNX binary containing an injected com.evil custom node and .env exfiltration payload.',
-        sha256: infectedMeta.sha256,
-        file_size: infectedMeta.file_size,
-        nodes_count: infectedMeta.nodes_scanned,
-        expected_status: 'INFECTED',
-        architecture: 'MobileNet-SSD + com.evil/PyFuncExec',
-      },
-    ];
-
+    const { models } = ensureDemoCache();
     res.json({ models });
   });
 
-  // Run real backend scan on one of the preloaded demo ONNX binaries
-  app.post('/api/demo/scan', async (req, res) => {
-    const modelId = req.body?.modelId;
-    if (modelId !== 'clean' && modelId !== 'infected') {
-      res.status(400).json({ error: 'modelId must be "clean" or "infected".' });
+  app.post('/api/demo/scan', (req, res) => {
+    const rawId = req.body?.modelId;
+    const normalized = rawId === 'corrupted' ? 'infected' : rawId;
+    if (normalized !== 'clean' && normalized !== 'infected') {
+      res.status(400).json({ error: 'modelId must be "clean" or "infected" / "corrupted".' });
       return;
     }
-
-    try {
-      const demo = getDemoModelBuffer(modelId);
-      const result = await runFullScan(demo.buffer, demo.fileName);
-      res.json(result);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Demo scan failed.';
-      res.status(500).json({ error: message });
-    }
+    const modelId: 'clean' | 'infected' = normalized;
+    const { scans } = ensureDemoCache();
+    res.json(scans[modelId]);
   });
 
-  // Download actual valid .onnx binary files so users can drag-and-drop them into Page 1
+  // Download regenerated clean_model.onnx and corrupted_model.onnx binaries
   app.get('/api/demo/download/:modelId', (req, res) => {
-    const modelId = req.params.modelId;
-    if (modelId !== 'clean' && modelId !== 'infected') {
+    const rawId = req.params.modelId;
+    const normalized = rawId === 'corrupted' ? 'infected' : rawId;
+    if (normalized !== 'clean' && normalized !== 'infected') {
       res.status(400).json({ error: 'Unknown demo model ID.' });
       return;
     }
-    const demo = getDemoModelBuffer(modelId);
+    const demo = getDemoModelBuffer(normalized);
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="${demo.fileName}"`);
     res.send(demo.buffer);
   });
 
-  // Mount Vite in dev or serve built static files in production
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

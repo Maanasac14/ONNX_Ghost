@@ -15,52 +15,67 @@ interface ViewSourceProofSectionProps {
   result: ScanResult;
 }
 
-const BACKEND_PYTHON_PROOF = `# backend/main.py — Real ONNX Protobuf Parsing & Byte Offset Forensics
+const BACKEND_PYTHON_PROOF = `# backend/main.py — Real ONNX Protobuf Parsing, Byte Corruption Stats & MITRE ATT&CK
 import hashlib
+import re
 import onnx
 from fastapi import FastAPI, File, UploadFile
 
 TRUSTED_DOMAINS = {"", "ai.onnx", "ai.onnx.ml", "ai.onnx.training"}
 SUSPICIOUS_OP_TYPES = {"PyFunc", "PyFuncExec", "ShellExec", "SystemCall", "EvalNode"}
+CORRUPTION_RE = re.compile(
+    r"https://security-lab-sim\\.test[^\\s'\\"<>)]*|https?://[^\\s'\\"<>)]+|PyFuncExec|child_process|exec\\([^)\\n]*\\.env|fs\\.readFileSync",
+    re.IGNORECASE,
+)
+
+def get_byte_corruption_stats(latin1_text: str, file_size: int) -> dict:
+    matches = [
+        {"text": m.group(0), "offset": m.start(), "length": len(m.group(0))}
+        for m in CORRUPTION_RE.finditer(latin1_text)
+    ]
+    total = sum(item["length"] for item in matches)
+    return {
+        "totalCorruptedBytes": total,
+        "fileSize": file_size,
+        "percent": f"{(total / file_size * 100):.2f}" if file_size else "0.00",
+        "count": len(matches),
+        "matches": matches,
+    }
 
 @app.post("/scan-onnx")
 async def scan_onnx(file: UploadFile = File(...)):
     raw_bytes = await file.read()
     sha256_hash = hashlib.sha256(raw_bytes).hexdigest()
 
-    # 1. Real ONNX Protobuf parsing via official onnx library (onnx.load / load_from_string)
+    # 1. Real ONNX Protobuf parsing via official onnx library
     model = onnx.load_from_string(raw_bytes)
+    latin1_text = raw_bytes.decode("latin1")
+    byte_corruption = get_byte_corruption_stats(latin1_text, len(raw_bytes))
 
-    # 2. Inspect model.metadata_props and model.doc_string for suspicious payloads
-    for prop in model.metadata_props:
-        if any(k in prop.value for k in ("exec", "curl", "eval", "child_process", "https://")):
-            byte_offset = raw_bytes.find(prop.value.encode("utf-8"))
-
-    # 3. Iterate model.graph.node and enforce domain == "ai.onnx"
+    # 2. Iterate model.graph.node and check domain, op_type, doc_string & attributes
     for idx, node in enumerate(model.graph.node):
         effective_domain = node.domain or "ai.onnx"
         domain_anomaly = effective_domain not in TRUSTED_DOMAINS
         op_suspicious = node.op_type in SUSPICIOUS_OP_TYPES
+        # Inspect node.doc_string and attribute strings for embedded payloads ...
 
-        for attr in node.attribute:
-            if attr.s:
-                payload = attr.s.decode("utf-8", errors="ignore")
-                if any(k in payload for k in ("exec", "curl", "eval", "child_process", "https://")):
-                    # 4. Compute exact raw binary byte offset (e.g. 2638)
-                    byte_offset = raw_bytes.find(payload.encode("utf-8"))
+    # 3. Compute MITRE ATT&CK techniques ONLY when corrupted (0 on clean files)
+    is_corrupted = bool(findings) or byte_corruption["totalCorruptedBytes"] > 0
+    mitre_attacks = get_mitre_attacks(model.graph.node, latin1_text) if is_corrupted else []
 
     return {
-        "status": "INFECTED" if findings else "SAFE",
+        "status": "INFECTED" if is_corrupted else "SAFE",
         "sha256": sha256_hash,
         "file_size": len(raw_bytes),
         "nodes_scanned": len(model.graph.node),
+        "byte_corruption": byte_corruption,
+        "mitre_attacks": mitre_attacks,
         "snyk_result": "SAFE",
         "evidence": {
             "byte_offset": effective_offset,
             "raw_string": primary_raw_string,
             "domain": primary_domain,
             "mitre_atlas_id": "AML.T0051",
-            "gemini_explanation": gemini_explanation,
         },
     }`;
 
@@ -100,6 +115,8 @@ export function ViewSourceProofSection({ result }: ViewSourceProofSectionProps) 
       nodes_scanned: result.nodes_scanned,
       malicious_nodes: result.malicious_nodes,
       snyk_result: result.snyk_result,
+      byte_corruption: result.byte_corruption,
+      mitre_attacks: result.mitre_attacks,
       evidence: {
         byte_offset: result.evidence.byte_offset,
         raw_string: result.evidence.raw_string,
@@ -257,31 +274,25 @@ export function ViewSourceProofSection({ result }: ViewSourceProofSectionProps) 
                 : [
                     {
                       id: 'clean' as const,
-                      label: 'Clean face-api.js Tiny Face Detector',
-                      file_name: 'face-api_tiny_detector_clean.onnx',
-                      description: 'Verified 12-node ai.onnx model.',
-                      sha256:
-                        result.status === 'SAFE'
-                          ? result.sha256
-                          : 'fd5bdb0b72072d306328a9bcc3858050e16f2b1245e6ce37c9b384e88915e453',
-                      file_size: 3805,
-                      nodes_count: 12,
+                      label: 'Clean ONNX Reference Model (clean_model.onnx)',
+                      file_name: 'clean_model.onnx',
+                      description: '1-node Relu ONNX model with 0 corrupted bytes.',
+                      sha256: result.status === 'SAFE' ? result.sha256 : '',
+                      file_size: result.status === 'SAFE' ? result.file_size : 0,
+                      nodes_count: 1,
                       expected_status: 'SAFE' as const,
-                      architecture: 'MobileNet-SSD (IR v8 · opset 17)',
+                      architecture: '1-Node Relu (IR v8 · opset 17)',
                     },
                     {
                       id: 'infected' as const,
-                      label: 'Trojanized face-api.js Detector (Infected)',
-                      file_name: 'face-api_tiny_detector_infected.onnx',
-                      description: '13-node ONNX binary with com.evil/PyFuncExec at byte 2638.',
-                      sha256:
-                        result.status === 'INFECTED'
-                          ? result.sha256
-                          : 'c46f5b18aeba973d64615ff6ef239c24c61cbe1a4bea300252624e4a0c895a5d',
-                      file_size: 2954,
-                      nodes_count: 13,
+                      label: 'Corrupted ONNX Model (corrupted_model.onnx)',
+                      file_name: 'corrupted_model.onnx',
+                      description: '2-node ONNX binary (Relu + PyFuncExec) with embedded payload.',
+                      sha256: result.status === 'INFECTED' ? result.sha256 : '',
+                      file_size: result.status === 'INFECTED' ? result.file_size : 0,
+                      nodes_count: 2,
                       expected_status: 'INFECTED' as const,
-                      architecture: 'MobileNet-SSD + com.evil/PyFuncExec',
+                      architecture: 'Relu + PyFuncExec (IR v8 · opset 17)',
                     },
                   ]
               ).map((model) => {
@@ -297,9 +308,11 @@ export function ViewSourceProofSection({ result }: ViewSourceProofSectionProps) 
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="font-mono text-xs text-[#8B98A9]">
-                          {isInfectedModel ? 'Infected Binary · 13 nodes' : 'Clean Binary · 12 nodes'} ·{' '}
-                          {formatBytes(model.file_size)} ({model.file_size.toLocaleString()} B)
+                        <p className="font-mono text-xs text-[#8B98A9] tabular-nums">
+                          {isInfectedModel
+                            ? `Corrupted Binary · ${model.nodes_count} nodes`
+                            : `Clean Binary · ${model.nodes_count} node`}{' '}
+                          · {formatBytes(model.file_size)} ({model.file_size.toLocaleString()} B)
                         </p>
                         <h4 className="font-mono text-sm font-semibold text-[#E6EDF3] mt-0.5 break-all">
                           {model.file_name}
@@ -307,7 +320,7 @@ export function ViewSourceProofSection({ result }: ViewSourceProofSectionProps) 
                       </div>
                       <a
                         href={`/api/demo/download/${model.id}`}
-                        download
+                        download={model.file_name}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-semibold transition-colors whitespace-nowrap shrink-0 ${
                           isInfectedModel
                             ? 'bg-red-500/90 text-white hover:bg-red-500'
@@ -351,10 +364,14 @@ export function ViewSourceProofSection({ result }: ViewSourceProofSectionProps) 
               <span>
                 Verify locally:{' '}
                 <code className="text-emerald-300">
-                  sha256sum face-api_tiny_detector_infected.onnx &amp;&amp; grep -abo &quot;child_process.exec&quot; face-api_tiny_detector_infected.onnx
+                  sha256sum corrupted_model.onnx &amp;&amp; grep -abo &quot;child_process&quot; corrupted_model.onnx
                 </code>
               </span>
-              <span className="text-red-300">Expected offset: 2638</span>
+              <span className="text-red-300 tabular-nums">
+                {result.status === 'INFECTED'
+                  ? `Corrupted: ${result.byte_corruption.totalCorruptedBytes} B (${result.byte_corruption.percent}%)`
+                  : 'Clean: 0 B corrupted (0%)'}
+              </span>
             </div>
           </div>
         )}

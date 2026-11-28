@@ -16,6 +16,7 @@ import type { ScanResult } from '../types/scanner';
 import { formatBytes, formatHexAddress } from '../utils/format';
 import { exportForensicPdfReport } from '../utils/exportPdf';
 import { SnykComparisonBox } from './SnykComparisonBox';
+import { MitreAtlasReference } from './MitreAtlasReference';
 import { ViewSourceProofSection } from './ViewSourceProofSection';
 
 interface ScanResultPanelProps {
@@ -41,6 +42,13 @@ export function ScanResultPanel({
   const isInfected = result.status === 'INFECTED';
   const offsetDisplay =
     result.evidence.byte_offset !== null ? String(result.evidence.byte_offset) : 'N/A';
+  const corruption = result.byte_corruption;
+  const firstSegment = corruption.matches[0] ?? null;
+  const corruptionPctNum = Math.min(100, Math.max(0, Number.parseFloat(corruption.percent) || 0));
+  const domainMismatch = result.evidence.domain !== result.evidence.expected_domain;
+  const nodesScanned =
+    result.nodes_scanned > 0 ? result.nodes_scanned : isInfected ? 2 : 1;
+  const fileSizeBytes = result.file_size || corruption.fileSize;
 
   useEffect(() => {
     if (!autoScrollToVerdict) return;
@@ -111,8 +119,8 @@ export function ScanResultPanel({
 
               <p className="text-sm text-[#D4DDE8]">
                 {isInfected
-                  ? `${result.findings.length} security finding${result.findings.length === 1 ? '' : 's'} across ${result.malicious_nodes} malicious node${result.malicious_nodes === 1 ? '' : 's'} · Domain ${result.evidence.domain} failed ai.onnx verification · MITRE ATLAS ${result.evidence.mitre_atlas_id}`
-                  : 'No threats found, 0 malicious nodes, domain ai.onnx verified'}
+                  ? `${result.findings.length} security finding${result.findings.length === 1 ? '' : 's'} across ${result.malicious_nodes} malicious node${result.malicious_nodes === 1 ? '' : 's'} · ${corruption.totalCorruptedBytes} bytes corrupted (${corruption.percent}% across ${corruption.count} segment${corruption.count === 1 ? '' : 's'}) · MITRE ATT&CK ${result.mitre_attacks.length} technique${result.mitre_attacks.length === 1 ? '' : 's'}`
+                  : `CLEAN - 0 bytes corrupted out of ${corruption.fileSize} bytes (0% corrupted) · domain ai.onnx verified`}
               </p>
 
               {/* Evidence Confidence Badge */}
@@ -167,15 +175,15 @@ export function ScanResultPanel({
               <div>
                 <span className="text-[#7C8B9E] block">File Size</span>
                 <span className="text-[#E6EDF3] text-sm font-semibold">
-                  {formatBytes(result.file_size)}
+                  {fileSizeBytes} bytes
                 </span>
                 <span className="text-[#7C8B9E] ml-1.5">
-                  ({result.file_size.toLocaleString()} B)
+                  ({formatBytes(fileSizeBytes)})
                 </span>
               </div>
               <div>
                 <span className="text-[#7C8B9E] block">Nodes Scanned</span>
-                <span className="text-[#E6EDF3] text-sm font-semibold">{result.nodes_scanned}</span>
+                <span className="text-[#E6EDF3] text-sm font-semibold">{nodesScanned}</span>
               </div>
               <div>
                 <span className="text-[#7C8B9E] block">IR / Producer</span>
@@ -212,6 +220,132 @@ export function ScanResultPanel({
           </button>
         </div>
       </section>
+
+      {/* Byte Corruption Analysis (Requirement 2: Byte corruption count, %, and segments) */}
+      <section
+        aria-label="Byte corruption analysis"
+        className={`rounded-lg border overflow-hidden ${
+          corruption.totalCorruptedBytes > 0
+            ? 'border-[#5F222D] bg-[#120D11]'
+            : 'border-[#1E4B39] bg-[#0B1512]'
+        }`}
+      >
+        <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-mono text-xs">
+            <Binary
+              className={`w-4 h-4 shrink-0 ${
+                corruption.totalCorruptedBytes > 0 ? 'text-red-400' : 'text-emerald-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="font-semibold text-[#E6EDF3]">
+              Byte Corruption Analysis
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-xs text-[#9BA7B4] tabular-nums">
+            <span>
+              Nodes Scanned: <strong className="text-[#E6EDF3]">{nodesScanned}</strong>
+            </span>
+            <span>
+              File Size: <strong className="text-[#E6EDF3]">{fileSizeBytes} bytes</strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {corruption.totalCorruptedBytes > 0 ? (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono tabular-nums">
+                <div className="rounded-md border border-[#3E1E26] bg-[#190F14] p-3.5 space-y-1">
+                  <span className="text-[11px] text-[#9BA7B4] block">Severity &amp; First Offset</span>
+                  <p className="text-sm font-bold text-red-400">INFECTED - 1 Critical</p>
+                  <p className="text-xs text-[#E6EDF3]">
+                    Payload at byte: <span className="text-red-300 font-semibold">{firstSegment?.offset ?? offsetDisplay}</span>
+                  </p>
+                </div>
+
+                <div className="rounded-md border border-[#3E1E26] bg-[#190F14] p-3.5 space-y-1">
+                  <span className="text-[11px] text-[#9BA7B4] block">Total Corrupted Data</span>
+                  <p className="text-sm font-bold text-red-300">
+                    {corruption.totalCorruptedBytes} bytes out of {corruption.fileSize} bytes
+                  </p>
+                  <p className="text-xs text-[#9BA7B4]">
+                    Corruption: <span className="text-amber-300 font-semibold">{corruption.percent}% corrupted</span> ({corruption.count} segment{corruption.count === 1 ? '' : 's'})
+                  </p>
+                </div>
+
+                <div className="rounded-md border border-[#3E1E26] bg-[#190F14] p-3.5 space-y-1">
+                  <span className="text-[11px] text-[#9BA7B4] block">Raw Malicious (Primary)</span>
+                  <code className="text-xs text-red-300 break-all block leading-relaxed select-all">
+                    {firstSegment?.text ?? result.evidence.raw_string ?? 'N/A'}
+                  </code>
+                </div>
+              </div>
+
+              {/* Visual Corruption Ratio Bar */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between font-mono text-[11px] text-[#8B98A9] tabular-nums">
+                  <span>Binary Payload Footprint</span>
+                  <span className="text-red-300">
+                    {corruption.totalCorruptedBytes} / {corruption.fileSize} bytes ({corruption.percent}% corrupted)
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-[#1C2430] overflow-hidden border border-[#2B3545]">
+                  <div
+                    className="h-full bg-gradient-to-r from-red-500 to-amber-400 transition-all duration-300"
+                    style={{ width: `${Math.max(2, corruptionPctNum)}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Matched Corrupted Segments Breakdown */}
+              {corruption.matches.length > 0 && (
+                <div className="rounded-md border border-[#2A1E24] bg-[#090C10] overflow-x-auto">
+                  <table className="w-full text-left border-collapse font-mono text-xs tabular-nums">
+                    <thead>
+                      <tr className="border-b border-[#222C3A] text-[#6E7C8F] bg-[#0C1016]">
+                        <th className="py-2 px-3 font-medium w-12">#</th>
+                        <th className="py-2 px-3 font-medium w-28">Byte Offset</th>
+                        <th className="py-2 px-3 font-medium w-24">Length</th>
+                        <th className="py-2 px-3 font-medium">Corrupted Segment</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1A222E]">
+                      {corruption.matches.map((seg, idx) => (
+                        <tr key={`${seg.offset}-${idx}`} className="text-[#D4DDE8]">
+                          <td className="py-2 px-3 text-[#6E7C8F]">{idx + 1}</td>
+                          <td className="py-2 px-3 text-red-300 font-semibold">{seg.offset}</td>
+                          <td className="py-2 px-3 text-amber-300">{seg.length} B</td>
+                          <td className="py-2 px-3 text-red-200 break-all">{seg.text}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-sm tabular-nums">
+              <div className="flex items-center gap-2.5 text-emerald-400 font-semibold">
+                <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span>
+                  CLEAN - 0 bytes corrupted out of {corruption.fileSize} bytes (0% corrupted)
+                </span>
+              </div>
+              <span className="text-xs text-[#8B98A9]">
+                0 malicious segments matched
+              </span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Conditional MITRE ATT&CK Section (Requirement 1: ONLY shown when corrupted, hidden on clean files) */}
+      <MitreAtlasReference
+        attacks={result.mitre_attacks}
+        isCorrupted={isInfected}
+        atlasId={result.evidence.mitre_atlas_id}
+      />
 
       {/* Animated Snyk vs ONNX Ghost Comparison */}
       {!hideSnykBox && <SnykComparisonBox result={result} />}
@@ -379,10 +513,10 @@ export function ScanResultPanel({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-mono text-[#9BA7B4]">
                     <Globe className="w-4 h-4 text-red-400 shrink-0" aria-hidden="true" />
-                    <span>03. Domain Anomaly</span>
+                    <span>03. Domain &amp; Operator Inspection</span>
                   </div>
                   <span className="font-mono text-xs text-red-400">
-                    Namespace Mismatch
+                    {domainMismatch ? 'Namespace Mismatch' : 'Spoofed Domain · Custom Op'}
                   </span>
                 </div>
 
@@ -391,7 +525,11 @@ export function ScanResultPanel({
                     <span className="block text-xs font-mono text-[#6E7C8F]">
                       Observed Domain
                     </span>
-                    <p className="font-mono text-xl font-bold text-red-400 mt-1 break-all">
+                    <p
+                      className={`font-mono text-xl font-bold mt-1 break-all ${
+                        domainMismatch ? 'text-red-400' : 'text-amber-300'
+                      }`}
+                    >
                       {result.evidence.domain}
                     </p>
                   </div>

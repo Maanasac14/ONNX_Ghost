@@ -16,7 +16,6 @@ import {
 import type { ScanResult } from '../types/scanner';
 import { computeFileSha256, formatBytes } from '../utils/format';
 import { ScanResultPanel } from './ScanResultPanel';
-import { MitreAtlasReference } from './MitreAtlasReference';
 
 interface SelectedFileMeta {
   file: File;
@@ -158,8 +157,7 @@ export function UploadScannerPage() {
     setCopiedSha(false);
 
     try {
-      const [fileResp, cleanResp, infectedResp] = await Promise.all([
-        fetch(`/api/demo/download/${primary}`),
+      const [cleanResp, infectedResp] = await Promise.all([
         fetch('/api/demo/scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -187,20 +185,7 @@ export function UploadScannerPage() {
       const infectedScan = infectedData as ScanResult;
       const activeScan = primary === 'infected' ? infectedScan : cleanScan;
 
-      if (fileResp.ok) {
-        const blob = await fileResp.blob();
-        const sampleFile = new File([blob], activeScan.file_name, {
-          type: 'application/octet-stream',
-        });
-        setSelected({
-          file: sampleFile,
-          name: activeScan.file_name,
-          size: activeScan.file_size,
-          sha256: activeScan.sha256,
-          hashing: false,
-        });
-      }
-
+      setSelected(null);
       setPairedCleanResult(cleanScan);
       setPairedInfectedResult(infectedScan);
       setResult(activeScan);
@@ -234,13 +219,13 @@ export function UploadScannerPage() {
               className="inline-flex items-center gap-1.5 px-3 py-2 text-[#C9E8DC] hover:text-white hover:bg-[#11261E] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-              <span>Sample Clean .onnx</span>
+              <span>clean_model.onnx</span>
             </button>
             <a
               href="/api/demo/download/clean"
-              download
-              title="Download Sample Clean .onnx"
-              aria-label="Download Sample Clean .onnx"
+              download="clean_model.onnx"
+              title="Download clean_model.onnx"
+              aria-label="Download clean_model.onnx"
               className="px-2 py-2 border-l border-[#1F3F34] text-emerald-400 hover:bg-[#11261E] transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -255,13 +240,13 @@ export function UploadScannerPage() {
               className="inline-flex items-center gap-1.5 px-3 py-2 text-[#F5C6D0] hover:text-white hover:bg-[#2A131A] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 font-semibold"
             >
               <Play className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
-              <span>Sample Infected .onnx</span>
+              <span>corrupted_model.onnx</span>
             </button>
             <a
-              href="/api/demo/download/infected"
-              download
-              title="Download Sample Infected .onnx"
-              aria-label="Download Sample Infected .onnx"
+              href="/api/demo/download/corrupted"
+              download="corrupted_model.onnx"
+              title="Download corrupted_model.onnx"
+              aria-label="Download corrupted_model.onnx"
               className="px-2 py-2 border-l border-[#5B222D] text-red-400 hover:bg-[#2A131A] transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -470,14 +455,14 @@ export function UploadScannerPage() {
                 Snyk Open Source SCA · Blind to Binary
               </p>
               <div className="flex items-center justify-between gap-2 py-2 border-b border-[#1A2B28] font-mono text-xs">
-                <span className="text-[#C9D3DF] truncate">face-api_tiny_detector_clean.onnx</span>
+                <span className="text-[#C9D3DF] truncate">{pairedCleanResult.file_name}</span>
                 <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
                   <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                   SAFE - 0 vuln
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 py-2 font-mono text-xs">
-                <span className="text-[#C9D3DF] truncate">face-api_tiny_detector_infected.onnx</span>
+                <span className="text-[#C9D3DF] truncate">{pairedInfectedResult.file_name}</span>
                 <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
                   <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                   SAFE - 0 vuln
@@ -490,17 +475,17 @@ export function UploadScannerPage() {
                 ONNX Ghost Binary Scanner · Trojan Caught
               </p>
               <div className="flex items-center justify-between gap-2 py-2 border-b border-[#2E1B22] font-mono text-xs">
-                <span className="text-[#C9D3DF] truncate">face-api_tiny_detector_clean.onnx</span>
+                <span className="text-[#C9D3DF] truncate">{pairedCleanResult.file_name}</span>
                 <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold shrink-0">
                   <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                  SAFE · ai.onnx verified
+                  CLEAN · 0 B corrupted ({pairedCleanResult.nodes_scanned} node)
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 py-2 font-mono text-xs">
-                <span className="text-[#C9D3DF] truncate">face-api_tiny_detector_infected.onnx</span>
+                <span className="text-[#C9D3DF] truncate">{pairedInfectedResult.file_name}</span>
                 <span className="inline-flex items-center gap-1.5 text-red-400 font-bold tabular-nums shrink-0">
                   <ShieldAlert className="w-4 h-4" aria-hidden="true" />
-                  INFECTED - byte {pairedInfectedResult.evidence.byte_offset} - {pairedInfectedResult.evidence.domain}
+                  INFECTED · {pairedInfectedResult.byte_corruption.totalCorruptedBytes} B ({pairedInfectedResult.byte_corruption.percent}%) · byte {pairedInfectedResult.evidence.byte_offset}
                 </span>
               </div>
             </div>
@@ -508,7 +493,7 @@ export function UploadScannerPage() {
         </section>
       )}
 
-      {/* Scan Results (auto-scrolls to Scanned: INFECTED - byte 2638 and highlights Export PDF Report) */}
+      {/* Scan Results (auto-scrolls to INFECTED verdict and highlights Export PDF Report) */}
       {!scanning && result && (
         <ScanResultPanel
           result={result}
@@ -517,11 +502,6 @@ export function UploadScannerPage() {
           scrollTrigger={scrollTrigger}
         />
       )}
-
-      {/* MITRE ATLAS Reference */}
-      <MitreAtlasReference
-        highlightedId={result?.status === 'INFECTED' ? result.evidence.mitre_atlas_id : undefined}
-      />
     </div>
   );
 }

@@ -10,14 +10,10 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import type { DemoModelInfo, ScanResult } from '../types/scanner';
 import { formatBytes } from '../utils/format';
-import { playInfectedAlertSound, playSafeChimeSound } from '../utils/alertSound';
 import { ScanResultPanel } from './ScanResultPanel';
-import { MitreAtlasReference } from './MitreAtlasReference';
 
 export function DemoShowcasePage() {
   const [models, setModels] = useState<DemoModelInfo[]>([]);
@@ -32,7 +28,7 @@ export function DemoShowcasePage() {
   const [copiedShaId, setCopiedShaId] = useState<string | null>(null);
   const [verdictStage, setVerdictStage] = useState<'snyk' | 'revealed'>('snyk');
   const [verdictRunId, setVerdictRunId] = useState(0);
-  const [muted, setMuted] = useState(false);
+  const [scrollTrigger, setScrollTrigger] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -58,23 +54,16 @@ export function DemoShowcasePage() {
     };
   }, []);
 
-  // Dramatic 1-second Snyk SAFE green tick -> ONNX Ghost RED alert + sound animation
+  // Silent 0.6s visual reveal: Snyk SAFE green tick -> ONNX Ghost red glow (no sound)
   useEffect(() => {
-    if (!cleanResult && !infectedResult) return;
+    if (!cleanResult || !infectedResult) return;
     setVerdictStage('snyk');
     const timer = window.setTimeout(() => {
       setVerdictStage('revealed');
-      if (!muted) {
-        if (infectedResult) {
-          playInfectedAlertSound();
-        } else {
-          playSafeChimeSound();
-        }
-      }
-    }, 1000);
+    }, 600);
 
     return () => window.clearTimeout(timer);
-  }, [verdictRunId, cleanResult, infectedResult, muted]);
+  }, [verdictRunId, cleanResult, infectedResult]);
 
   const runDemoScan = async (modelId: 'clean' | 'infected'): Promise<ScanResult> => {
     const res = await fetch('/api/demo/scan', {
@@ -89,13 +78,10 @@ export function DemoShowcasePage() {
     return data as ScanResult;
   };
 
-  const [scrollTrigger, setScrollTrigger] = useState(0);
-
   const handleScanSingle = async (modelId: 'clean' | 'infected') => {
     setScanningMode(modelId);
     setError(null);
     try {
-      // Auto-scan BOTH sample files together so Side-by-Side Verdict always displays both results simultaneously
       const [cleanRes, infectedRes] = await Promise.all([
         runDemoScan('clean'),
         runDemoScan('infected'),
@@ -156,9 +142,12 @@ export function DemoShowcasePage() {
             Demo Showcase: face-api.js Supply Chain Attack
           </h1>
           <p className="text-sm text-[#9BA7B4] mt-1.5 leading-relaxed">
-            Compare a verified face-api.js detector against a trojanized ONNX binary carrying a hidden{' '}
-            <span className="font-mono text-red-300">com.evil</span> node and{' '}
-            <span className="font-mono text-red-300">.env</span> exfiltration hook.
+            Compare <span className="font-mono text-emerald-300">clean_model.onnx</span> (1-node{' '}
+            <span className="font-mono text-[#E6EDF3]">Relu</span>, 0 corrupted bytes) against{' '}
+            <span className="font-mono text-red-300">corrupted_model.onnx</span> (2 nodes with{' '}
+            <span className="font-mono text-red-300">PyFuncExec</span>,{' '}
+            <span className="font-mono text-red-300">child_process</span>, and{' '}
+            <span className="font-mono text-red-300">.env</span> exfiltration).
           </p>
         </div>
 
@@ -283,11 +272,11 @@ export function DemoShowcasePage() {
                       {modelResult ? (
                         modelResult.status === 'INFECTED' ? (
                           <span className="text-red-400 font-semibold tabular-nums">
-                            Scanned: INFECTED - byte {modelResult.evidence.byte_offset}
+                            INFECTED · {modelResult.byte_corruption.totalCorruptedBytes} B corrupted ({modelResult.byte_corruption.percent}%)
                           </span>
                         ) : (
-                          <span className="text-emerald-400 font-semibold">
-                            Scanned: SAFE - 0 threats
+                          <span className="text-emerald-400 font-semibold tabular-nums">
+                            CLEAN · 0 B corrupted (0%)
                           </span>
                         )
                       ) : (
@@ -298,11 +287,11 @@ export function DemoShowcasePage() {
                     <div className="flex items-center gap-2">
                       <a
                         href={`/api/demo/download/${model.id}`}
-                        download
+                        download={model.file_name}
                         className="px-3 py-1.5 rounded border border-[#263242] bg-[#0B0F15] text-xs font-mono text-[#9BA7B4] hover:text-[#E6EDF3] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>.onnx</span>
+                        <span>Download .onnx</span>
                       </a>
                       <button
                         type="button"
@@ -322,7 +311,7 @@ export function DemoShowcasePage() {
                         ) : (
                           <>
                             <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{isInfectedModel ? 'Sample Infected .onnx' : 'Sample Clean .onnx'}</span>
+                            <span>{model.file_name}</span>
                           </>
                         )}
                       </button>
@@ -335,7 +324,7 @@ export function DemoShowcasePage() {
         )}
       </section>
 
-      {/* Dramatic Animated Side-by-Side Verdict: Snyk Green (0-1s) -> ONNX Ghost Red Alert + Sound (1s+) */}
+      {/* Silent 0.6s Visual Side-by-Side Verdict: Snyk Green -> ONNX Ghost Red Glow */}
       {cleanResult && infectedResult && (
         <section
           aria-label="Side-by-side Snyk versus ONNX Ghost verdicts"
@@ -358,25 +347,6 @@ export function DemoShowcasePage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setMuted((prev) => !prev)}
-                aria-label={muted ? 'Unmute alert sound' : 'Mute alert sound'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#263242] bg-[#0B0F15] text-xs font-mono text-[#9BA7B4] hover:text-[#E6EDF3] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {muted ? (
-                  <>
-                    <VolumeX className="w-3.5 h-3.5 text-[#7C8B9E]" aria-hidden="true" />
-                    <span>Muted</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                    <span>Alert SFX</span>
-                  </>
-                )}
-              </button>
-
               <button
                 type="button"
                 onClick={() => setVerdictRunId((n) => n + 1)}
@@ -426,7 +396,7 @@ export function DemoShowcasePage() {
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3 py-2.5 border-b border-[#1A2B28]">
                   <span className="font-mono text-xs text-[#C9D3DF] truncate">
-                    face-api_tiny_detector_clean.onnx
+                    {cleanResult.file_name}
                   </span>
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-400 whitespace-nowrap shrink-0">
                     <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
@@ -435,7 +405,7 @@ export function DemoShowcasePage() {
                 </div>
                 <div className="flex items-center justify-between gap-3 py-2.5">
                   <span className="font-mono text-xs text-[#C9D3DF] truncate">
-                    face-api_tiny_detector_infected.onnx
+                    {infectedResult.file_name}
                   </span>
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-400 whitespace-nowrap shrink-0">
                     <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
@@ -449,7 +419,7 @@ export function DemoShowcasePage() {
               </p>
             </div>
 
-            {/* Right: ONNX Ghost Column (1s delay -> BOTH Clean SAFE + Infected byte 2638 com.evil together) */}
+            {/* Right: ONNX Ghost Column (0.6s visual reveal -> BOTH Clean SAFE + Corrupted stats) */}
             <div
               className={`p-5 space-y-4 transition-colors duration-300 ${
                 verdictStage === 'snyk'
@@ -471,51 +441,57 @@ export function DemoShowcasePage() {
               </div>
 
               {verdictStage === 'snyk' ? (
-                <div className="py-6 flex items-center gap-3">
-                  <Loader2 className="w-6 h-6 text-amber-400 animate-spin shrink-0" aria-hidden="true" />
-                  <div>
-                    <p className="font-mono text-sm font-semibold text-amber-300">
-                      Decoding GraphProto nodes &amp; raw byte streams...
-                    </p>
-                    <p className="text-xs text-[#8B98A9] mt-0.5">
-                      Verifying operator domains against trusted ai.onnx standard
-                    </p>
+                <div className="py-5 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <Loader2 className="w-5 h-5 text-amber-400 animate-spin shrink-0" aria-hidden="true" />
+                    <div>
+                      <p className="font-mono text-sm font-semibold text-amber-300">
+                        Decoding GraphProto nodes &amp; raw byte streams...
+                      </p>
+                      <p className="text-xs text-[#8B98A9] mt-0.5">
+                        Counting corrupted bytes and mapping MITRE ATT&amp;CK techniques
+                      </p>
+                    </div>
+                  </div>
+                  <div className="h-1 w-full rounded bg-[#1A222E] overflow-hidden">
+                    <div className="h-full bg-red-500/80 animate-[scanSweep_600ms_ease-out_forwards]" />
                   </div>
                 </div>
               ) : (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3 py-2.5 border-b border-[#2E1B22]">
                     <span className="font-mono text-xs text-[#C9D3DF] truncate">
-                      face-api_tiny_detector_clean.onnx
+                      {cleanResult.file_name}
                     </span>
                     <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-400 whitespace-nowrap shrink-0">
                       <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                      SAFE · ai.onnx verified
+                      CLEAN · 0 B corrupted ({cleanResult.nodes_scanned} node)
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2.5">
                     <span className="font-mono text-xs text-[#C9D3DF] truncate">
-                      face-api_tiny_detector_infected.onnx
+                      {infectedResult.file_name}
                     </span>
                     <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-red-400 tabular-nums whitespace-nowrap shrink-0">
                       <ShieldAlert className="w-4 h-4" aria-hidden="true" />
-                      INFECTED - byte {infectedResult.evidence.byte_offset} - {infectedResult.evidence.domain}
+                      INFECTED · {infectedResult.byte_corruption.totalCorruptedBytes} B ({infectedResult.byte_corruption.percent}%) · byte {infectedResult.evidence.byte_offset}
                     </span>
                   </div>
                 </div>
               )}
 
               <p className="text-xs text-[#CFAAB3] leading-relaxed">
-                ONNX Ghost verifies the clean model as <span className="font-mono text-emerald-400">SAFE</span> while catching the trojanized binary at{' '}
-                <span className="font-mono text-red-300">byte {infectedResult.evidence.byte_offset}</span> ({infectedResult.evidence.domain}) with Gemini{' '}
-                <span className="font-mono text-red-300">AML.T0051</span> explanation.
+                ONNX Ghost verifies <span className="font-mono text-emerald-400">{cleanResult.file_name}</span> (0% corrupted, MITRE hidden) while flagging{' '}
+                <span className="font-mono text-red-300">{infectedResult.file_name}</span> with{' '}
+                <span className="font-mono text-red-300">{infectedResult.byte_corruption.totalCorruptedBytes} corrupted bytes</span> and{' '}
+                <span className="font-mono text-red-300">{infectedResult.mitre_attacks.length} MITRE ATT&amp;CK techniques</span>.
               </p>
             </div>
           </div>
         </section>
       )}
 
-      {/* Detailed Forensic Report (Default landing: Infected report with auto-scroll & highlighted Export PDF) */}
+      {/* Detailed Forensic Report */}
       {inspectedResult && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
@@ -532,15 +508,6 @@ export function DemoShowcasePage() {
           />
         </div>
       )}
-
-      {/* MITRE ATLAS Reference */}
-      <MitreAtlasReference
-        highlightedId={
-          inspectedResult?.status === 'INFECTED'
-            ? inspectedResult.evidence.mitre_atlas_id
-            : 'AML.T0051'
-        }
-      />
     </div>
   );
 }
